@@ -8,15 +8,9 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
-	"structs"
 
 	"github.com/cilium/ebpf"
 )
-
-type CryptoTunnelScratch struct {
-	_    structs.HostLayout
-	Data [1500]uint8
-}
 
 // LoadCryptoTunnel returns the embedded CollectionSpec for CryptoTunnel.
 func LoadCryptoTunnel() (*ebpf.CollectionSpec, error) {
@@ -69,13 +63,17 @@ type CryptoTunnelProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type CryptoTunnelMapSpecs struct {
-	ScratchMap *ebpf.MapSpec `ebpf:"scratch_map"`
+	CryptoCtxMap *ebpf.MapSpec `ebpf:"crypto_ctx_map"`
+	ScratchMap   *ebpf.MapSpec `ebpf:"scratch_map"`
 }
 
 // CryptoTunnelVariableSpecs contains global variables before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type CryptoTunnelVariableSpecs struct {
+	CryptoKey    *ebpf.VariableSpec `ebpf:"crypto_key"`
+	CryptoKeyLen *ebpf.VariableSpec `ebpf:"crypto_key_len"`
+	SetupStatus  *ebpf.VariableSpec `ebpf:"setup_status"`
 }
 
 // CryptoTunnelObjects contains all objects after they have been loaded into the kernel.
@@ -98,11 +96,13 @@ func (o *CryptoTunnelObjects) Close() error {
 //
 // It can be passed to LoadCryptoTunnelObjects or ebpf.CollectionSpec.LoadAndAssign.
 type CryptoTunnelMaps struct {
-	ScratchMap *ebpf.Map `ebpf:"scratch_map"`
+	CryptoCtxMap *ebpf.Map `ebpf:"crypto_ctx_map"`
+	ScratchMap   *ebpf.Map `ebpf:"scratch_map"`
 }
 
 func (m *CryptoTunnelMaps) Close() error {
 	return _CryptoTunnelClose(
+		m.CryptoCtxMap,
 		m.ScratchMap,
 	)
 }
@@ -111,6 +111,9 @@ func (m *CryptoTunnelMaps) Close() error {
 //
 // It can be passed to LoadCryptoTunnelObjects or ebpf.CollectionSpec.LoadAndAssign.
 type CryptoTunnelVariables struct {
+	CryptoKey    *ebpf.Variable `ebpf:"crypto_key"`
+	CryptoKeyLen *ebpf.Variable `ebpf:"crypto_key_len"`
+	SetupStatus  *ebpf.Variable `ebpf:"setup_status"`
 }
 
 // CryptoTunnelPrograms contains all programs after they have been loaded into the kernel.
