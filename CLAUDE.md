@@ -67,10 +67,12 @@ Key references for implementation patterns:
 - Kernel benchmark: `tools/testing/selftests/bpf/progs/crypto_bench.c`
 - kfunc docs: https://docs.ebpf.io/linux/kfuncs/bpf_crypto_ctx_create/
 
-## Go Loader (cmd/tunnel/main.go)
+## Go Loader (main.go)
+
+bpf2go is registered as a Go tool (Go 1.24+): `go get -tool github.com/cilium/ebpf/cmd/bpf2go`
 
 ```go
-//go:generate go run github.com/cilium/ebpf/cmd/bpf2go -cc clang -cflags "-O2 -g -Wall -target bpf" CryptoTunnel ../../bpf/crypto_tunnel.c -- -I../../bpf
+//go:generate go tool bpf2go -cc clang -cflags "-O2 -g -Wall -target bpf -D__TARGET_ARCH_x86" CryptoTunnel ./bpf/crypto_tunnel.c -- -I./bpf
 ```
 
 Responsibilities: load BPF, run SYSCALL program with key via `prog.Run()`, attach TC to both veth ends (use TCX — kernel 6.6+), run ping test.
