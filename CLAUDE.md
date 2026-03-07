@@ -82,6 +82,15 @@ ip netns exec cryptl ping -c 3 10.0.0.2   # must succeed
 # AND tcpdump shows encrypted payloads on the wire
 ```
 
+## Git Workflow
+
+Commit automatically at each stable checkpoint — after scaffolding, after each build-order step, after any state worth preserving before risky changes. Do not wait for user to ask.
+
+```bash
+git add -p   # stage relevant files (never blindly git add -A)
+git commit -m "..."
+```
+
 ## Build Order — Do Not Skip Steps
 
 1. **Netns + veth + TC pass-through** (just `TC_ACT_OK`). Ping must work.
