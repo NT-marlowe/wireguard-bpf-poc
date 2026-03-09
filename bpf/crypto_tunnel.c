@@ -42,8 +42,14 @@ struct {
 	__uint(max_entries, 1);
 } crypto_ctx_map SEC(".maps");
 
-/* Per-CPU scratch buffer for encrypt/decrypt output (MTU-sized) */
-struct scratch { __u8 data[1500]; };
+/* Per-CPU scratch buffer: two halves for encrypt/decrypt src + dst.
+ * Each half is 2048 bytes so that the & 0x7f0 mask (max 2032) fits. */
+#define MAX_PAYLOAD 2048
+
+struct scratch {
+	__u8 src[MAX_PAYLOAD];
+	__u8 dst[MAX_PAYLOAD];
+};
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -51,6 +57,12 @@ struct {
 	__type(key, __u32);
 	__type(value, struct scratch);
 } scratch_map SEC(".maps");
+
+/* Ethernet + IP header size (no options) */
+#define ETH_HLEN  14
+#define IP_HLEN   20
+#define HDR_LEN   (ETH_HLEN + IP_HLEN)
+#define ETH_P_IP  0x0800
 
 /* Global variables set by user space before running crypto_ctx_setup */
 unsigned char crypto_key[256] = {};
@@ -132,11 +144,63 @@ int crypto_ctx_setup(void *ctx)
 
 /* ---------------------------------------------------------------------------
  * SEC("tc") — encrypt_egress
- * Step 1: pass-through. Encryption added in Step 3.
+ * Encrypts IP payload (after eth+ip headers) using ecb(aes).
  * --------------------------------------------------------------------------- */
 SEC("tc")
 int encrypt_egress(struct __sk_buff *skb)
 {
+	struct crypto_ctx_value *v;
+	struct bpf_crypto_ctx *ctx;
+	struct bpf_dynptr psrc, pdst;
+	struct scratch *buf;
+	u32 key = 0, payload_len;
+
+	/* Only handle IPv4 */
+	if (skb->protocol != bpf_htons(ETH_P_IP))
+		return TC_ACT_OK;
+
+	/* Need at least headers + 16 bytes of payload for one AES block */
+	if (skb->len < HDR_LEN + 16)
+		return TC_ACT_OK;
+
+	/* Get crypto context */
+	v = bpf_map_lookup_elem(&crypto_ctx_map, &key);
+	if (!v || !v->ctx)
+		return TC_ACT_OK;
+	ctx = v->ctx;
+
+	/* Compute payload length, round down to AES block size (16).
+	 * The & 0x7f0 both aligns to 16 bytes AND caps at 2032, which
+	 * forces the verifier to see a non-negative 32-bit range.
+	 */
+	payload_len = (skb->len - HDR_LEN) & 0x7f0;
+	if (payload_len < 16)
+		return TC_ACT_OK;
+
+	/* Get scratch buffer */
+	buf = bpf_map_lookup_elem(&scratch_map, &key);
+	if (!buf)
+		return TC_ACT_OK;
+
+	/* Linearize the skb */
+	if (bpf_skb_pull_data(skb, skb->len))
+		return TC_ACT_OK;
+
+	/* Copy payload into scratch src buffer */
+	if (bpf_skb_load_bytes(skb, HDR_LEN, buf->src, payload_len))
+		return TC_ACT_OK;
+
+	/* Create dynptrs and encrypt */
+	bpf_dynptr_from_mem(buf->src, payload_len, 0, &psrc);
+	bpf_dynptr_from_mem(buf->dst, payload_len, 0, &pdst);
+
+	if (bpf_crypto_encrypt(ctx, &psrc, &pdst, NULL))
+		return TC_ACT_OK;
+
+	/* Write encrypted payload back into the packet */
+	if (bpf_skb_store_bytes(skb, HDR_LEN, buf->dst, payload_len, BPF_F_RECOMPUTE_CSUM))
+		return TC_ACT_OK;
+
 	return TC_ACT_OK;
 }
 
