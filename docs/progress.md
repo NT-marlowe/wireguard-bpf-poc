@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Steps 1–2 of 6 complete. The skeleton compiles, loads, and runs. Crypto context is created in-kernel. TC programs are attached but still pass-through (no encryption/decryption yet).
+Steps 1–4 of 6 complete. Egress encryption is working: packets leaving either namespace have their IP payload encrypted with `ecb(aes)`. tcpdump confirms ciphertext on the wire. Ping fails as expected (no decryption yet).
 
 ## Completed Steps
 
@@ -17,24 +17,24 @@ Steps 1–2 of 6 complete. The skeleton compiles, loads, and runs. Crypto contex
 - `crypto_ctx_setup` (SEC("syscall")): creates `ecb(aes)` context via `bpf_crypto_ctx_create()`, stores in ARRAY map via `bpf_kptr_xchg()`
 - Go loader sets AES-128 key (16 bytes) in BPF global variables before loading, runs the syscall program, reads back `setup_status == 0`
 
+### Step 3 + 4: TC Egress Encrypt + Write Back
+- `encrypt_egress` encrypts the IP payload (after 34-byte eth+ip headers)
+- Flow: `bpf_skb_pull_data` → `bpf_skb_load_bytes` into scratch → `bpf_dynptr_from_mem` → `bpf_crypto_encrypt` → `bpf_skb_store_bytes` with `BPF_F_RECOMPUTE_CSUM`
+- Payload length rounded to 16-byte AES blocks via `& 0x7f0` (max 2032)
+- Two verifier issues encountered and fixed (see [docs/verifier-notes.md](verifier-notes.md))
+- Verified: tcpdump shows encrypted payloads, ECB determinism visible (identical trailing blocks), 100% packet loss (expected — no decrypt yet)
+
 ## Remaining Steps
 
-### Step 3: TC Egress Encrypt (next)
-- `encrypt_egress`: read IP payload (after ethhdr+iphdr), encrypt with `bpf_crypto_encrypt()`, write back with `bpf_skb_store_bytes()`
-- Key details: `bpf_skb_pull_data()` to linearize, dynptr for src/dst, scratch map as output buffer, 16-byte alignment for ECB
-- Initial testing: encrypt and `TC_ACT_SHOT` to verify ciphertext differs from plaintext, then switch to `TC_ACT_OK` with write-back
-
-### Step 4: Encrypt + Write Back
-- `bpf_skb_store_bytes()` with `BPF_F_RECOMPUTE_CSUM` to write encrypted payload back into the packet
-- Observe encrypted payloads on the wire with tcpdump
-
-### Step 5: Decrypt on Ingress
-- `decrypt_ingress`: reverse of encrypt — read payload, decrypt with `bpf_crypto_decrypt()`, write back
-- Verify one-way works (one side encrypts, other side decrypts)
+### Step 5: Decrypt on Ingress (next)
+- `decrypt_ingress`: mirror of encrypt — read encrypted payload, decrypt with `bpf_crypto_decrypt()`, write plaintext back
+- Should be straightforward — same structure as encrypt, just call `bpf_crypto_decrypt` instead
+- Verify one-way first: cryptl encrypts egress, cryptr decrypts ingress → ping from cryptl to cryptr should work
 
 ### Step 6: Both Sides — Bidirectional
-- Attach encrypt+decrypt to both veth-left and veth-right
-- Bidirectional ping through encrypted tunnel
+- Both namespaces already have encrypt+decrypt attached (encrypt on egress, decrypt on ingress)
+- Bidirectional ping should work once decrypt_ingress is implemented
+- Final verification: ping both directions + tcpdump confirms encryption on the wire
 
 ## Key Decisions Made
 
@@ -46,6 +46,8 @@ Steps 1–2 of 6 complete. The skeleton compiles, loads, and runs. Crypto contex
 | **`-no-global-types` in bpf2go** | kptr pointer fields in map value structs can't be represented as Go types. Maps with kptrs are only accessed from BPF, so Go codegen is unnecessary. |
 | **Netns switching via `setns()`** | TCX attachment resolves ifindex in the caller's netns. Must enter namespace before `link.AttachTCX()`. `runtime.LockOSThread()` prevents goroutine migration. |
 | **Global variables for key passing** | BPF global vars (`crypto_key`, `crypto_key_len`) set via `VariableSpec.Set()` before loading. Simpler than a dedicated key map. |
+| **Bounce-through-scratch for encrypt** | Can't use skb dynptr directly as crypto source (need payload-only, not full skb). Copy payload to per-CPU scratch buffer, encrypt there, write back. Two copies per packet. |
+| **`& 0x7f0` payload mask** | Combines 16-byte AES alignment AND forces verifier to see a bounded non-negative 32-bit range. Max 2032 bytes, well within scratch buffer. |
 | **Auto-commit at checkpoints** | Commit after each stable step so we can revert if a later step breaks things. |
 
 ## Environment
