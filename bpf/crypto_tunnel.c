@@ -49,6 +49,7 @@ struct {
 struct scratch {
 	__u8 src[MAX_PAYLOAD];
 	__u8 dst[MAX_PAYLOAD];
+	__u8 iv[16];
 };
 
 struct {
@@ -124,7 +125,7 @@ int crypto_ctx_setup(void *ctx)
 		return 0;
 	}
 
-	__builtin_memcpy(params.algo, "ecb(aes)", 9);
+	__builtin_memcpy(params.algo, "cbc(aes)", 9);
 	__builtin_memcpy(params.key, crypto_key, 256);
 	params.key_len = crypto_key_len;
 	params.authsize = 0;
@@ -151,7 +152,7 @@ int encrypt_egress(struct __sk_buff *skb)
 {
 	struct crypto_ctx_value *v;
 	struct bpf_crypto_ctx *ctx;
-	struct bpf_dynptr psrc, pdst;
+	struct bpf_dynptr psrc, pdst, piv;
 	struct scratch *buf;
 	u32 key = 0, payload_len;
 
@@ -159,7 +160,7 @@ int encrypt_egress(struct __sk_buff *skb)
 	if (skb->protocol != bpf_htons(ETH_P_IP))
 		return TC_ACT_OK;
 
-	/* Need at least headers + 16 bytes of payload for one AES block */
+	/* Need at least headers + 16 bytes of payload */
 	if (skb->len < HDR_LEN + 16)
 		return TC_ACT_OK;
 
@@ -182,6 +183,9 @@ int encrypt_egress(struct __sk_buff *skb)
 	if (!buf)
 		return TC_ACT_OK;
 
+	/* Zero the IV in scratch (CBC — fixed zero IV for PoC) */
+	__builtin_memset(buf->iv, 0, 16);
+
 	/* Linearize the skb */
 	if (bpf_skb_pull_data(skb, skb->len))
 		return TC_ACT_OK;
@@ -190,11 +194,12 @@ int encrypt_egress(struct __sk_buff *skb)
 	if (bpf_skb_load_bytes(skb, HDR_LEN, buf->src, payload_len))
 		return TC_ACT_OK;
 
-	/* Create dynptrs and encrypt */
+	/* Create dynptrs and encrypt with CBC IV */
 	bpf_dynptr_from_mem(buf->src, payload_len, 0, &psrc);
 	bpf_dynptr_from_mem(buf->dst, payload_len, 0, &pdst);
+	bpf_dynptr_from_mem(buf->iv, 16, 0, &piv);
 
-	if (bpf_crypto_encrypt(ctx, &psrc, &pdst, NULL))
+	if (bpf_crypto_encrypt(ctx, &psrc, &pdst, &piv))
 		return TC_ACT_OK;
 
 	/* Write encrypted payload back into the packet */
@@ -214,7 +219,7 @@ int decrypt_ingress(struct __sk_buff *skb)
 {
 	struct crypto_ctx_value *v;
 	struct bpf_crypto_ctx *ctx;
-	struct bpf_dynptr psrc, pdst;
+	struct bpf_dynptr psrc, pdst, piv;
 	struct scratch *buf;
 	u32 key = 0, payload_len;
 
@@ -237,6 +242,9 @@ int decrypt_ingress(struct __sk_buff *skb)
 	if (!buf)
 		return TC_ACT_OK;
 
+	/* Zero the IV in scratch (must match encrypt side) */
+	__builtin_memset(buf->iv, 0, 16);
+
 	if (bpf_skb_pull_data(skb, skb->len))
 		return TC_ACT_OK;
 
@@ -245,8 +253,9 @@ int decrypt_ingress(struct __sk_buff *skb)
 
 	bpf_dynptr_from_mem(buf->src, payload_len, 0, &psrc);
 	bpf_dynptr_from_mem(buf->dst, payload_len, 0, &pdst);
+	bpf_dynptr_from_mem(buf->iv, 16, 0, &piv);
 
-	if (bpf_crypto_decrypt(ctx, &psrc, &pdst, NULL))
+	if (bpf_crypto_decrypt(ctx, &psrc, &pdst, &piv))
 		return TC_ACT_OK;
 
 	if (bpf_skb_store_bytes(skb, HDR_LEN, buf->dst, payload_len, BPF_F_RECOMPUTE_CSUM))
