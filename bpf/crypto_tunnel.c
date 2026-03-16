@@ -206,10 +206,51 @@ int encrypt_egress(struct __sk_buff *skb)
 
 /* ---------------------------------------------------------------------------
  * SEC("tc") — decrypt_ingress
- * Step 1: pass-through. Decryption added in Step 5.
+ * Decrypts IP payload (after eth+ip headers) using ecb(aes).
+ * Mirror of encrypt_egress with bpf_crypto_decrypt.
  * --------------------------------------------------------------------------- */
 SEC("tc")
 int decrypt_ingress(struct __sk_buff *skb)
 {
+	struct crypto_ctx_value *v;
+	struct bpf_crypto_ctx *ctx;
+	struct bpf_dynptr psrc, pdst;
+	struct scratch *buf;
+	u32 key = 0, payload_len;
+
+	if (skb->protocol != bpf_htons(ETH_P_IP))
+		return TC_ACT_OK;
+
+	if (skb->len < HDR_LEN + 16)
+		return TC_ACT_OK;
+
+	v = bpf_map_lookup_elem(&crypto_ctx_map, &key);
+	if (!v || !v->ctx)
+		return TC_ACT_OK;
+	ctx = v->ctx;
+
+	payload_len = (skb->len - HDR_LEN) & 0x7f0;
+	if (payload_len < 16)
+		return TC_ACT_OK;
+
+	buf = bpf_map_lookup_elem(&scratch_map, &key);
+	if (!buf)
+		return TC_ACT_OK;
+
+	if (bpf_skb_pull_data(skb, skb->len))
+		return TC_ACT_OK;
+
+	if (bpf_skb_load_bytes(skb, HDR_LEN, buf->src, payload_len))
+		return TC_ACT_OK;
+
+	bpf_dynptr_from_mem(buf->src, payload_len, 0, &psrc);
+	bpf_dynptr_from_mem(buf->dst, payload_len, 0, &pdst);
+
+	if (bpf_crypto_decrypt(ctx, &psrc, &pdst, NULL))
+		return TC_ACT_OK;
+
+	if (bpf_skb_store_bytes(skb, HDR_LEN, buf->dst, payload_len, BPF_F_RECOMPUTE_CSUM))
+		return TC_ACT_OK;
+
 	return TC_ACT_OK;
 }
