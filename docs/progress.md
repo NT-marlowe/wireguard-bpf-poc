@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Steps 1–4 of 6 complete. Egress encryption is working: packets leaving either namespace have their IP payload encrypted with `ecb(aes)`. tcpdump confirms ciphertext on the wire. Ping fails as expected (no decryption yet).
+**Complete.** All 6 build-order steps done. Bidirectional ping works over encrypted veth — 0% packet loss both directions. tcpdump confirms encrypted payloads on the wire.
 
 ## Completed Steps
 
@@ -24,17 +24,15 @@ Steps 1–4 of 6 complete. Egress encryption is working: packets leaving either 
 - Two verifier issues encountered and fixed (see [docs/verifier-notes.md](verifier-notes.md))
 - Verified: tcpdump shows encrypted payloads, ECB determinism visible (identical trailing blocks), 100% packet loss (expected — no decrypt yet)
 
-## Remaining Steps
+### Step 5: Decrypt on Ingress
+- `decrypt_ingress`: mirror of encrypt — `bpf_skb_load_bytes` → scratch → `bpf_crypto_decrypt` → `bpf_skb_store_bytes`
+- Same `& 0x7f0` payload mask, same scratch buffer bounce pattern
+- One-way verified first: cryptl→cryptr ping succeeded through encrypt_egress + decrypt_ingress
 
-### Step 5: Decrypt on Ingress (next)
-- `decrypt_ingress`: mirror of encrypt — read encrypted payload, decrypt with `bpf_crypto_decrypt()`, write plaintext back
-- Should be straightforward — same structure as encrypt, just call `bpf_crypto_decrypt` instead
-- Verify one-way first: cryptl encrypts egress, cryptr decrypts ingress → ping from cryptl to cryptr should work
-
-### Step 6: Both Sides — Bidirectional
-- Both namespaces already have encrypt+decrypt attached (encrypt on egress, decrypt on ingress)
-- Bidirectional ping should work once decrypt_ingress is implemented
-- Final verification: ping both directions + tcpdump confirms encryption on the wire
+### Step 6: Bidirectional — Complete
+- Both namespaces have encrypt on egress + decrypt on ingress (4 TC hooks total)
+- Bidirectional ping: 0% loss in both directions
+- tcpdump on veth confirms encrypted payloads on the wire (ECB determinism visible in trailing blocks)
 
 ## Key Decisions Made
 
