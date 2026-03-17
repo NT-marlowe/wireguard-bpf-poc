@@ -26,6 +26,10 @@ Despite being in-tree, `chacha20` was not registered in `/proc/crypto` on a stoc
 #define ETH_P_IP    0x0800
 ```
 
+### `bpf_crypto` uses `lskcipher`, not `skcipher`
+
+The BPF crypto framework internally calls `crypto_alloc_lskcipher()` — the newer "linear" skcipher API. Many ciphers registered in `/proc/crypto` as `skcipher` (including `ctr(aes)`) don't have `lskcipher` implementations. On this kernel, only `ecb(aes)` and `cbc(aes)` are available as `lskcipher`. This is an undocumented constraint — you'll get `-EINVAL` from `bpf_crypto_ctx_create` with no explanation.
+
 ### Crypto can't operate directly on skb payload regions
 
 `bpf_crypto_encrypt`/`bpf_crypto_decrypt` take `bpf_dynptr` arguments, but you can't create a dynptr pointing to just the payload portion of an skb. The only skb dynptr API (`bpf_dynptr_from_skb`) gives you the whole packet.
@@ -109,6 +113,10 @@ Map value structs containing `__kptr` pointer fields can't be represented as Go 
 
 **Fix:** Pass `-no-global-types` to bpf2go. Maps with kptrs are only accessed from BPF anyway; Go doesn't need type-safe wrappers for them.
 
+### `bpf_dynptr_from_mem` rejects stack pointers for IV
+
+The IV buffer for `bpf_crypto_encrypt`/`decrypt` must be passed as a `bpf_dynptr`. Declaring `__u8 iv[16]` on the stack and creating a dynptr from it fails: `Unsupported reg type fp for bpf_dynptr_from_mem data`. The IV must live in map memory (e.g., a field in the per-CPU scratch buffer).
+
 ### `bpf_kptr_xchg` ownership semantics
 
 `bpf_kptr_xchg` transfers ownership of a kptr into a map slot and returns the old value. You **must**:
@@ -152,7 +160,7 @@ Rule: `field_offset + max_possible_access_size ≤ value_size` for every field.
 
 Things that would need fixing for anything beyond a PoC:
 
-- **ECB mode is deterministic.** Identical plaintext blocks produce identical ciphertext. Visible in tcpdump as repeated trailing blocks in ICMP echo replies. A real tunnel needs at minimum CBC or CTR mode (with IV management).
+- **~~ECB mode~~ → upgraded to CBC.** Originally used `ecb(aes)` where identical plaintext blocks produced identical ciphertext (visible in tcpdump). Switched to `cbc(aes)` which chains blocks through an IV — every block is now unique. Fixed zero IV for the PoC (same keystream across packets with identical plaintext), but per-packet IV would fix this. Note: `ctr(aes)` was our first choice but it's only registered as `skcipher`, not `lskcipher` — and `bpf_crypto` uses `crypto_alloc_lskcipher` internally. Only `ecb(aes)` and `cbc(aes)` are available as `lskcipher` on this kernel.
 
 - **No authentication.** `skcipher` provides confidentiality only. An attacker can flip ciphertext bits and produce valid-looking (but corrupted) plaintext. AEAD support in `bpf_crypto` would fix this, but doesn't exist yet.
 

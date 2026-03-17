@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Complete.** All 6 build-order steps done. Bidirectional ping works over encrypted veth — 0% packet loss both directions. tcpdump confirms encrypted payloads on the wire.
+**Complete.** All 6 build-order steps done. Bidirectional ping works over encrypted veth — 0% packet loss both directions. tcpdump confirms encrypted payloads on the wire. Upgraded from `ecb(aes)` to `cbc(aes)` for proper block chaining (no more identical ciphertext blocks).
 
 ## Completed Steps
 
@@ -38,7 +38,7 @@
 
 | Decision | Rationale |
 |---|---|
-| **`ecb(aes)` cipher** | Only guaranteed-available skcipher on this kernel. chacha20 not registered. Hardware-accelerated via aesni (priority 400). |
+| **`cbc(aes)` cipher** | Upgraded from `ecb(aes)`. CBC uses IV for block chaining — no identical ciphertext blocks. `ctr(aes)` was tried first but only registers as `skcipher`, not `lskcipher` (which `bpf_crypto` requires). Hardware-accelerated via aesni. |
 | **Flat project layout** (not `cmd/tunnel/`) | Follows ebpf-go recommended structure. `gen.go` + `main.go` + generated files all in root package. |
 | **`go tool bpf2go`** (Go 1.24+) | Replaces `go run github.com/.../bpf2go`. Registered via `go get -tool`. Cleaner, cached. |
 | **`-no-global-types` in bpf2go** | kptr pointer fields in map value structs can't be represented as Go types. Maps with kptrs are only accessed from BPF, so Go codegen is unnecessary. |
